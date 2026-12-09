@@ -157,14 +157,14 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         return llm_friendly_result
 
     @mcp.tool(name="vasp_scf")
-    async def vasp_scf_tool(restart_id: Optional[str] = None, structure_path: Optional[str] = None, soc: bool=True, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+    async def vasp_scf_tool(restart_id: Optional[str] = None, structure_path: Optional[str] = None, soc: bool=False, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
         """
         Submit a VASP self-consistent field (SCF) job.
         
         Args:
             restart_id: ID of a previous calculation. If provided, reuse its structure and charge density.
             structure_path: Path to the structure file; required when restart_id is not provided.
-            soc: Whether to include spin–orbit coupling. Defaults to True.
+            soc: Whether to include spin–orbit coupling. Defaults to False.
             incar_tags: Additional INCAR parameters to merge with defaults. Use None unless explicitly specified by the user.
             kpoint_num: K-point mesh as a tuple (nx, ny, nz). If not provided, an automatic density of 40 is used.
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_pv", "Se": "Se_pv"}. Use None unless explicitly specified by the user.
@@ -241,13 +241,13 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         return llm_friendly_result
 
     @mcp.tool(name="vasp_nscf_kpath")
-    async def vasp_nscf_kpath_tool(restart_id: str, soc: bool=True, incar_tags: Optional[Dict] = None, kpath: Optional[str] = None, n_kpoints: Optional[int] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+    async def vasp_nscf_kpath_tool(restart_id: str, soc: Optional[bool] = None, incar_tags: Optional[Dict] = None, kpath: Optional[str] = None, n_kpoints: Optional[int] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
         """
         Submit a VASP non-self-consistent field (NSCF) job for band structure. INCAR parameters should be consistent with the preceding SCF job where possible.
         
         Args:
             restart_id: ID of the preceding SCF calculation (required) to obtain converged charge density and wavefunction.
-            soc: Whether to include spin–orbit coupling. Defaults to True.
+            soc: Whether to include spin–orbit coupling. Defaults to None, which reuses the SOC setting of the restart SCF calculation.
             incar_tags: Additional INCAR parameters to merge with defaults. Use None unless explicitly specified by the user.
             kpath: K-point path. Options:
                 - None: Use the auto-generated high-symmetry path from pymatgen.
@@ -271,6 +271,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         if scf_record is None:
             return {"success": False, "error": f"SCF record {restart_id} not found"}
         struct: Structure = scf_record['structure']
+        if soc is None:
+            # 未指定时沿用前序SCF的SOC设置，保证WAVECAR格式一致
+            soc = bool(scf_record.get('soc', False))
         chgcar_path = os.path.join(scf_record['calculate_path'], "CHGCAR")
         wavecar_path = os.path.join(scf_record['calculate_path'], "WAVECAR")
         
@@ -350,13 +353,13 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         return llm_friendly_result
 
     @mcp.tool(name="vasp_nscf_uniform")
-    async def vasp_nscf_uniform_tool(restart_id: str, soc: bool=True, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+    async def vasp_nscf_uniform_tool(restart_id: str, soc: Optional[bool] = None, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
         """
         Submit a VASP non-self-consistent field (NSCF) job for band structure. INCAR parameters should be consistent with the preceding SCF job where possible.
         
         Args:
             restart_id: ID of the preceding SCF calculation (required) to obtain converged charge density and wavefunction.
-            soc: Whether to include spin–orbit coupling. Defaults to True.
+            soc: Whether to include spin–orbit coupling. Defaults to None, which reuses the SOC setting of the restart SCF calculation.
             incar_tags: Additional INCAR parameters to merge with defaults. Use None unless explicitly specified by the user.
             kpoint_num: K-point mesh as a tuple (nx, ny, nz). If not provided, an automatic density of 40 is used.
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_pv", "Se": "Se_pv"}. Use None unless explicitly specified by the user.
@@ -376,6 +379,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         if scf_record is None:
             return {"success": False, "error": f"SCF record {restart_id} not found"}
         struct: Structure = scf_record['structure']
+        if soc is None:
+            # 未指定时沿用前序SCF的SOC设置，保证WAVECAR格式一致
+            soc = bool(scf_record.get('soc', False))
         chgcar_path = os.path.join(scf_record['calculate_path'], "CHGCAR")
         wavecar_path = os.path.join(scf_record['calculate_path'], "WAVECAR")
         
