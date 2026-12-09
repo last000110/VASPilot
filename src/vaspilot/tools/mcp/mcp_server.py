@@ -355,13 +355,13 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
     @mcp.tool(name="vasp_nscf_uniform")
     async def vasp_nscf_uniform_tool(restart_id: str, soc: Optional[bool] = None, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
         """
-        Submit a VASP non-self-consistent field (NSCF) job for band structure. INCAR parameters should be consistent with the preceding SCF job where possible.
+        Submit a VASP non-self-consistent field (NSCF) job on a uniform k-point mesh (e.g., for DOS). INCAR parameters should be consistent with the preceding SCF job where possible.
         
         Args:
             restart_id: ID of the preceding SCF calculation (required) to obtain converged charge density and wavefunction.
             soc: Whether to include spin–orbit coupling. Defaults to None, which reuses the SOC setting of the restart SCF calculation.
             incar_tags: Additional INCAR parameters to merge with defaults. Use None unless explicitly specified by the user.
-            kpoint_num: K-point mesh as a tuple (nx, ny, nz). If not provided, an automatic density of 40 is used.
+            kpoint_num: K-point mesh as a tuple (nx, ny, nz). If not provided, an automatic density of 100 is used (denser than the SCF default of 40).
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_pv", "Se": "Se_pv"}. Use None unless explicitly specified by the user.
         Returns:
             A dict containing the submission result with keys:
