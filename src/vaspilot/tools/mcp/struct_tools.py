@@ -131,6 +131,10 @@ def search_materials_project(
         # 构建搜索条件
         search_params = {}
         
+        # 材料ID搜索
+        if "material_id" in search_criteria:
+            search_params["material_ids"] = search_criteria["material_id"]
+        
         # 化学式搜索
         if "formula" in search_criteria:
             search_params["formula"] = search_criteria["formula"]
@@ -181,6 +185,8 @@ def search_materials_project(
         if "is_gap_direct" in search_criteria:
             search_params["is_gap_direct"] = search_criteria["is_gap_direct"]
         
+        # 只请求需要的字段，避免下载并校验 DOS/能带等大字段（旧版 mp-api 的模型与新数据不兼容）
+        search_params["fields"] = ["material_id", "structure", "band_gap", "energy_above_hull", "is_gap_direct"]
         search_params["num_chunks"] = 1
         search_params["chunk_size"] = limit
         # 执行搜索
