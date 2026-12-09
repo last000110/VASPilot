@@ -1,6 +1,12 @@
+"""执行 LLM 编写的画图代码。
+
+mcp_server 在独立的子进程中运行本文件（python -I python_plot.py <输入文件> <图片目录>），
+这样画图代码卡住或崩溃时不会阻塞或拖垮 MCP 服务器，并且可以设置超时。
+"""
 import os
 import sys
 import io
+import json
 import traceback
 from pathlib import Path
 from typing import Dict, Any, List, Optional
@@ -9,7 +15,6 @@ import yaml
 import uuid
 import base64
 from contextlib import redirect_stdout, redirect_stderr
-from mcp.server.fastmcp import FastMCP
 import matplotlib
 matplotlib.use('Agg')  # 使用非交互式后端
 import matplotlib.pyplot as plt
@@ -76,3 +81,16 @@ def safe_execute_plot_code(plot_code: str, data: Dict[str, Any], work_dir: str) 
         plt.close()  # 确保在出错时也关闭图片
         error_msg = f"执行画图代码时出错: {str(e)}\n{traceback.format_exc()}"
         return False, error_msg, None
+
+
+def run_worker(input_path: str, output_dir: str) -> None:
+    """子进程入口：读取 {code, data}，执行画图代码，把结果写到 <input_path>.result.json"""
+    with open(input_path, 'rb') as f:
+        payload = pickle.load(f)
+    success, result, _ = safe_execute_plot_code(payload['code'], payload['data'], output_dir)
+    with open(input_path + '.result.json', 'w') as f:
+        json.dump({'success': success, 'result': result}, f)
+
+
+if __name__ == '__main__':
+    run_worker(sys.argv[1], sys.argv[2])

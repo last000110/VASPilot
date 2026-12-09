@@ -378,6 +378,24 @@ def _convergence_status(vasprun: Vasprun, check_ionic: bool, hint: str) -> Dict[
     return {"status": "not_converged", "error": "Not converged: " + "; ".join(problems) + ". " + hint}
 
 
+def _total_magnetization(calculate_path: str) -> Optional[float]:
+    """从 OSZICAR 最后一个离子步读取总磁矩（μB）。
+
+    非自旋极化计算没有 mag= 字段，返回 None；SOC（非共线）计算返回磁矩矢量的大小。
+    """
+    try:
+        with open(os.path.join(calculate_path, "OSZICAR"), "r") as f:
+            lines = [line for line in f if "F=" in line and "mag=" in line]
+        if not lines:
+            return None
+        values = [float(x) for x in lines[-1].split("mag=")[1].split()]
+        if len(values) == 1:
+            return values[0]
+        return float(np.linalg.norm(values))
+    except Exception:
+        return None
+
+
 def _read_calculation_result(calc_type: str, calculate_path: str) -> Dict[str, Any]:
     """
     根据计算类型读取计算结果
@@ -396,6 +414,7 @@ def _read_calculation_result(calc_type: str, calculate_path: str) -> Dict[str, A
                 "max_force": np.max(np.linalg.norm(vasprun.ionic_steps[-1]['forces'], axis=1)),
                 "stress": vasprun.ionic_steps[-1]['stress'],
                 "ionic_steps": len(vasprun.ionic_steps),
+                "total_magnetization": _total_magnetization(calculate_path),
                 **_convergence_status(vasprun, True, (
                     f"To continue relaxing, submit vasp_relaxation with structure_path="
                     f"{os.path.join(calculate_path, 'CONTCAR')}.")),
@@ -414,6 +433,7 @@ def _read_calculation_result(calc_type: str, calculate_path: str) -> Dict[str, A
                 "dos": vasprun.complete_dos,
                 "eigen_values": vasprun.eigenvalues,
                 "is_metal": bs.is_metal(),
+                "total_magnetization": _total_magnetization(calculate_path),
                 **_convergence_status(vasprun, False, (
                     "Its charge density is unreliable; rerun the SCF (e.g. larger NELM, "
                     "different ALGO or mixing) before using it.")),
