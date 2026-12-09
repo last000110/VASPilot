@@ -45,6 +45,36 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         """从SQLite数据库读取计算记录"""
         return db.read_record(calculation_id)
 
+    def load_restart_record(restart_id: str):
+        """读取前序计算记录，用作 restart。
+
+        记录里还没有结构时（任务结束后没人调用过 check_calculation_status），
+        先查询一次 Slurm 状态并读取结果；任务未完成或失败时返回明确的错误信息。
+        返回 (record, None) 或 (None, error_message)。
+        """
+        record = read_record(restart_id)
+        if record is None:
+            return None, f"Restart record {restart_id} not found"
+        if record.get('structure') is not None:
+            return record, None
+        if not record.get('slurm_id') or not record.get('calculate_path'):
+            return None, f"Restart record {restart_id} has no structure and no Slurm job to check"
+
+        updated = check_status({restart_id: dict(record)})[restart_id]
+        status = updated.get('status')
+        # check_status 出现异常时会丢掉记录里的其他字段，此时不写回
+        if status not in ("error", "unknown"):
+            write_record(restart_id, updated)
+        if status == "completed" and updated.get('structure') is not None:
+            return updated, None
+        if status in ("running", "submitted", "pending"):
+            return None, (f"Restart calculation {restart_id} (Slurm job {record.get('slurm_id')}) is still {status}; "
+                          f"wait until it completes (check with check_calculation_status) before using it as restart_id.")
+        detail = str(updated.get('error') or "no result could be read").strip()
+        if len(detail) > 500:
+            detail = detail[:500] + "..."
+        return None, (f"Restart calculation {restart_id} cannot be used: status {status}. {detail}")
+
     def extract_calculation_data(calculation_ids: List[str]) -> Dict[str, Any]:
         """从计算记录中提取数据"""
         data = {}
@@ -186,9 +216,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         # 生成随机UUID
         calculation_id = str(uuid.uuid4())
         if restart_id is not None:
-            restart_record = read_record(restart_id)
-            if restart_record is None:
-                return {"success": False, "error": f"Restart record {restart_id} not found"}
+            restart_record, err = load_restart_record(restart_id)
+            if err is not None:
+                return {"success": False, "error": err}
             struct = restart_record['structure']
             chgcar_path = os.path.join(restart_record['calculate_path'], "CHGCAR")
             wavecar_path = os.path.join(restart_record['calculate_path'], "WAVECAR")
@@ -274,9 +304,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         calculation_id = str(uuid.uuid4())
         
         # 获取结构和前序计算文件
-        scf_record = read_record(restart_id)
-        if scf_record is None:
-            return {"success": False, "error": f"SCF record {restart_id} not found"}
+        scf_record, err = load_restart_record(restart_id)
+        if err is not None:
+            return {"success": False, "error": err}
         struct: Structure = scf_record['structure']
         if soc is None:
             # 未指定时沿用前序SCF的SOC设置，保证WAVECAR格式一致
@@ -357,9 +387,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         calculation_id = str(uuid.uuid4())
         
         # 获取结构和前序计算文件
-        scf_record = read_record(restart_id)
-        if scf_record is None:
-            return {"success": False, "error": f"SCF record {restart_id} not found"}
+        scf_record, err = load_restart_record(restart_id)
+        if err is not None:
+            return {"success": False, "error": err}
         struct: Structure = scf_record['structure']
         if soc is None:
             # 未指定时沿用前序SCF的SOC设置，保证WAVECAR格式一致
