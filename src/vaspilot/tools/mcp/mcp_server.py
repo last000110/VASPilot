@@ -1,4 +1,5 @@
 import os
+import asyncio
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Union
 from .python_plot import safe_execute_plot_code
@@ -45,7 +46,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         """从SQLite数据库读取计算记录"""
         return db.read_record(calculation_id)
 
-    def load_restart_record(restart_id: str):
+    async def load_restart_record(restart_id: str):
         """读取前序计算记录，用作 restart。
 
         记录里还没有结构时（任务结束后没人调用过 check_calculation_status），
@@ -60,7 +61,8 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         if not record.get('slurm_id') or not record.get('calculate_path'):
             return None, f"Restart record {restart_id} has no structure and no Slurm job to check"
 
-        updated = check_status({restart_id: dict(record)})[restart_id]
+        # check_status 调用 squeue/sacct，放到线程里执行，避免阻塞事件循环
+        updated = (await asyncio.to_thread(check_status, {restart_id: dict(record)}))[restart_id]
         status = updated.get('status')
         # check_status 出现异常时会丢掉记录里的其他字段，此时不写回
         if status not in ("error", "unknown"):
@@ -216,7 +218,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         # 生成随机UUID
         calculation_id = str(uuid.uuid4())
         if restart_id is not None:
-            restart_record, err = load_restart_record(restart_id)
+            restart_record, err = await load_restart_record(restart_id)
             if err is not None:
                 return {"success": False, "error": err}
             struct = restart_record['structure']
@@ -304,7 +306,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         calculation_id = str(uuid.uuid4())
         
         # 获取结构和前序计算文件
-        scf_record, err = load_restart_record(restart_id)
+        scf_record, err = await load_restart_record(restart_id)
         if err is not None:
             return {"success": False, "error": err}
         struct: Structure = scf_record['structure']
@@ -387,7 +389,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         calculation_id = str(uuid.uuid4())
         
         # 获取结构和前序计算文件
-        scf_record, err = load_restart_record(restart_id)
+        scf_record, err = await load_restart_record(restart_id)
         if err is not None:
             return {"success": False, "error": err}
         struct: Structure = scf_record['structure']
@@ -476,7 +478,8 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         
         # 对有记录的计算检查SLURM状态
         if calc_dict:
-            updated_results = check_status(calc_dict)
+            # check_status 调用 squeue/sacct，放到线程里执行，避免阻塞事件循环
+            updated_results = await asyncio.to_thread(check_status, calc_dict)
             # 更新记录
             for calc_id, result in updated_results.items():
                 write_record(calc_id, result)

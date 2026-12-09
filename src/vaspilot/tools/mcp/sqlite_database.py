@@ -46,6 +46,7 @@ class VaspCalculationDB:
                     restart_id TEXT,
                     kpath TEXT,
                     n_kpoints INTEGER,
+                    kpoint_style TEXT,
                     
                     -- 时间戳
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -60,9 +61,16 @@ class VaspCalculationDB:
                     stress_blob BLOB,
                     incar_tags_blob BLOB,
                     cbm_blob BLOB,
-                    vbm_blob BLOB
+                    vbm_blob BLOB,
+                    kpoint_num_blob BLOB
                 )
             """)
+
+            # 旧数据库迁移：补上后来新增的列
+            existing = {row[1] for row in conn.execute("PRAGMA table_info(calculations)")}
+            for column, column_type in (("kpoint_style", "TEXT"), ("kpoint_num_blob", "BLOB")):
+                if column not in existing:
+                    conn.execute(f"ALTER TABLE calculations ADD COLUMN {column} {column_type}")
             
             # 创建索引以提高查询性能
             conn.execute("CREATE INDEX IF NOT EXISTS idx_calc_type ON calculations(calc_type)")
@@ -96,6 +104,7 @@ class VaspCalculationDB:
             'restart_id': data.get('restart_id'),
             'kpath': data.get('kpath'),
             'n_kpoints': data.get('n_kpoints'),
+            'kpoint_style': data.get('kpoint_style'),
         }
         
         # 序列化复杂对象
@@ -110,7 +119,8 @@ class VaspCalculationDB:
             'stress': 'stress_blob',
             'incar_tags': 'incar_tags_blob',
             'cbm': 'cbm_blob',
-            'vbm': 'vbm_blob'
+            'vbm': 'vbm_blob',
+            'kpoint_num': 'kpoint_num_blob'
         }
         
         for data_key, blob_key in complex_field_mapping.items():
@@ -176,7 +186,8 @@ class VaspCalculationDB:
                 'stress_blob': 'stress',
                 'incar_tags_blob': 'incar_tags',
                 'cbm_blob': 'cbm',
-                'vbm_blob': 'vbm'
+                'vbm_blob': 'vbm',
+                'kpoint_num_blob': 'kpoint_num'
             }
             
             for blob_key, data_key in blob_field_mapping.items():

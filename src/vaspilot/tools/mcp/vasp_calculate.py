@@ -289,13 +289,14 @@ def check_status(calc_dict: dict[str, dict[str, Any]]) -> Dict[str, Any]:
     """
     
     for calc_id, job_info in calc_dict.items():
-        slurm_id = job_info["slurm_id"]
-        calc_type = job_info["calc_type"]
-        calculate_path = job_info["calculate_path"]
-        
         try:
+            slurm_id = job_info.get("slurm_id")
+            calc_type = job_info.get("calc_type")
+            calculate_path = job_info.get("calculate_path")
+            if not slurm_id:
+                raise ValueError("record has no slurm_id (submission may have failed)")
+
             # 检查SLURM任务状态
-            time.sleep(3)
             result = subprocess.run(['squeue', '-j', slurm_id, '--noheader'], 
                                   capture_output=True, text=True)
             
@@ -305,7 +306,6 @@ def check_status(calc_dict: dict[str, dict[str, Any]]) -> Dict[str, Any]:
                 job_result = {}
             else:
                 # 任务已完成，检查是否成功
-                time.sleep(3)
                 sacct_result = subprocess.run(['sacct', '-j', slurm_id, '--format=State', '--noheader'], 
                                             capture_output=True, text=True)
                 
@@ -347,17 +347,15 @@ def check_status(calc_dict: dict[str, dict[str, Any]]) -> Dict[str, Any]:
                     job_status = "unknown"
                     job_result = {"error": "Cannot determine job status"}
             
+            # 清除上一次检查留下的错误信息
+            job_result.setdefault("error", None)
             calc_dict[calc_id].update(job_result)
             calc_dict[calc_id]["status"] = job_status
             
         except Exception as e:
-            calc_dict[calc_id] = {
-                "slurm_id": slurm_id,
-                "calc_type": calc_type,
-                "calculate_path": calculate_path,
-                "status": "error",
-                "error": str(e)
-            }
+            # 保留原记录的其他字段（soc、incar_tags、restart_id、k点设置等），只更新状态和错误信息
+            calc_dict[calc_id]["status"] = "error"
+            calc_dict[calc_id]["error"] = f"Status check failed: {e}"
     
     return calc_dict
 
