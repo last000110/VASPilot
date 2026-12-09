@@ -6,7 +6,6 @@ import uuid
 from fastmcp import FastMCP, Context
 from pymatgen.core import Structure
 from pymatgen.io.vasp import Kpoints
-from ase.dft.kpoints import BandPath
 import yaml
 import math
 import numpy as np
@@ -15,6 +14,7 @@ from .vasp_calculate import vasp_relaxation, vasp_scf, vasp_nscf, check_status, 
 from .struct_tools import search_materials_project, analyze_crystal_structure, create_crystal_structure, make_supercell, rotate_structure, symmetrize_structure, scale_structure
 from pydantic import BaseModel, Field
 from .sqlite_database import VaspCalculationDB
+from .kpoints_utils import uniform_kpoints, line_kpoints
 def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
     
     # 加载配置文件
@@ -99,14 +99,16 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             return obj.item()
         return obj
     @mcp.tool(name="vasp_relaxation")
-    async def vasp_relaxation_tool(structure_path: str, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+    async def vasp_relaxation_tool(structure_path: str, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, kpoint_density: Optional[float] = None, kpoint_style: str = "Gamma", potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
         """
         Submit a VASP structural relaxation job.
         
         Args:
             structure_path: Path to the structure file (supports CIF, POSCAR, etc.).
             incar_tags: Additional INCAR parameters to merge with defaults. Use None unless explicitly specified by the user.
-            kpoint_num: K-point mesh as a tuple (nx, ny, nz). If not provided, an automatic density of 40 is used.
+            kpoint_num: K-point mesh as a tuple (nx, ny, nz). If not provided, the mesh is generated from kpoint_density.
+            kpoint_density: Automatic k-point density used when kpoint_num is not given: about kpoint_density/a points along a lattice vector of length a (in Angstrom). Defaults to 40.
+            kpoint_style: K-point mesh type, "Gamma" (Gamma-centred, default) or "Monkhorst-Pack". Prefer Gamma for hexagonal cells and for meshes with even subdivisions. Use the default unless explicitly specified by the user.
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_d", "Se": "Se"}. Use None unless explicitly specified by the user.
         Returns:
             A dict containing the submission result with keys:
@@ -121,11 +123,10 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         # 生成随机UUID
         calculation_id = str(uuid.uuid4())
         struct = Structure.from_file(structure_path)
-        if kpoint_num is None:
-            factor = 40 * np.power(struct.lattice.a * struct.lattice.b * struct.lattice.c / struct.lattice.volume , 1/3)
-            kpoint_float = (factor/struct.lattice.a, factor/struct.lattice.b, factor/struct.lattice.c)
-            kpoint_num = (max(math.ceil(kpoint_float[0]), 1), max(math.ceil(kpoint_float[1]), 1), max(math.ceil(kpoint_float[2]), 1))
-        kpts = Kpoints.gamma_automatic(kpts = kpoint_num)
+        try:
+            kpts, kpoint_num, kpoint_style = uniform_kpoints(struct, kpoint_num, 40 if kpoint_density is None else kpoint_density, kpoint_style)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         incar = {}
         incar.update(settings['VASP_default_INCAR']['relaxation'])
         if incar_tags is not None:
@@ -144,6 +145,8 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         
         # 保存记录
         result['calculation_id'] = calculation_id
+        result['kpoint_num'] = kpoint_num
+        result['kpoint_style'] = kpoint_style
         write_record(calculation_id, result)
         
         llm_friendly_result = {
@@ -157,7 +160,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         return llm_friendly_result
 
     @mcp.tool(name="vasp_scf")
-    async def vasp_scf_tool(restart_id: Optional[str] = None, structure_path: Optional[str] = None, soc: bool=False, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+    async def vasp_scf_tool(restart_id: Optional[str] = None, structure_path: Optional[str] = None, soc: bool=False, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, kpoint_density: Optional[float] = None, kpoint_style: str = "Gamma", potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
         """
         Submit a VASP self-consistent field (SCF) job.
         
@@ -166,7 +169,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             structure_path: Path to the structure file; required when restart_id is not provided.
             soc: Whether to include spin–orbit coupling. Defaults to False.
             incar_tags: Additional INCAR parameters to merge with defaults. Use None unless explicitly specified by the user.
-            kpoint_num: K-point mesh as a tuple (nx, ny, nz). If not provided, an automatic density of 40 is used.
+            kpoint_num: K-point mesh as a tuple (nx, ny, nz). If not provided, the mesh is generated from kpoint_density.
+            kpoint_density: Automatic k-point density used when kpoint_num is not given: about kpoint_density/a points along a lattice vector of length a (in Angstrom). Defaults to 40.
+            kpoint_style: K-point mesh type, "Gamma" (Gamma-centred, default) or "Monkhorst-Pack". Prefer Gamma for hexagonal cells and for meshes with even subdivisions. Use the default unless explicitly specified by the user.
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_pv", "Se": "Se_pv"}. Use None unless explicitly specified by the user.
         Returns:
             A dict containing the submission result with keys:
@@ -197,11 +202,10 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
                     return {"success": False, "error": f"Failed to read structure from {structure_path}: {e}"}
             chgcar_path = None
             wavecar_path = None
-        if kpoint_num is None:
-            factor = 40 * np.power(struct.lattice.a * struct.lattice.b * struct.lattice.c / struct.lattice.volume , 1/3)
-            kpoint_float = (factor/struct.lattice.a, factor/struct.lattice.b, factor/struct.lattice.c)
-            kpoint_num = (max(math.ceil(kpoint_float[0]), 1), max(math.ceil(kpoint_float[1]), 1), max(math.ceil(kpoint_float[2]), 1))
-        kpts = Kpoints.gamma_automatic(kpts = kpoint_num)
+        try:
+            kpts, kpoint_num, kpoint_style = uniform_kpoints(struct, kpoint_num, 40 if kpoint_density is None else kpoint_density, kpoint_style)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         incar = {}
         if soc:
             incar.update(settings['VASP_default_INCAR']['scf_soc'])
@@ -228,6 +232,8 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         result['soc'] = soc
         result['incar_tags'] = incar_tags
         result['restart_id'] = restart_id
+        result['kpoint_num'] = kpoint_num
+        result['kpoint_style'] = kpoint_style
         write_record(calculation_id, result)
         
         llm_friendly_result = {
@@ -251,9 +257,10 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             incar_tags: Additional INCAR parameters to merge with defaults. Use None unless explicitly specified by the user.
             kpath: K-point path. Options:
                 - None: Use the auto-generated high-symmetry path from pymatgen.
-                - str: User-specified path, e.g., "GMKG".
+                - str: User-specified path of high-symmetry labels (ASE convention, "G" is Gamma), e.g., "GMKG".
+                  Labels may carry digits, e.g., "GXY1Z". Break the path with "," or "|", e.g., "GXWKGLUWLK,UX".
                 Use None unless explicitly specified by the user.
-            n_kpoints: Number of points per segment along the k-path.
+            n_kpoints: Number of points per segment along the k-path. Defaults to 16.
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_pv", "Se": "Se_pv"}. Use None unless explicitly specified by the user.
         Returns:
             A dict containing the submission result with keys:
@@ -278,38 +285,11 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         wavecar_path = os.path.join(scf_record['calculate_path'], "WAVECAR")
         
         # 设置k点路径
-        from pymatgen.symmetry.bandstructure import HighSymmKpath
-        kpath_obj = HighSymmKpath(struct)
-        if kpath_obj.kpath is None:
-            return {"success": False, "error": "Failed to generate k-path for the structure"}
-
         n_kpoints = 16 if n_kpoints is None else n_kpoints
-        if kpath is None:
-            # 使用pymatgen自动生成的高对称路径
-            kpts = Kpoints.automatic_linemode(n_kpoints, kpath_obj)
-        else:
-            # 使用用户指定的路径
-            kpts_ase: BandPath = struct.to_ase_atoms().get_cell().bandpath(kpath, npoints=n_kpoints, eps=1e-2)
-            high_sym_points = []
-            labels = []
-            high_sym_points.append(kpts_ase.special_points[kpath[0]])
-            labels.append(kpath[0])
-            kpath_list = list(kpath)
-            for key in kpath_list[1:-1]:
-                high_sym_points.append(kpts_ase.special_points[key])
-                labels.append(key)
-                high_sym_points.append(kpts_ase.special_points[key])
-                labels.append(key)
-            high_sym_points.append(kpts_ase.special_points[kpath[-1]])
-            labels.append(kpath[-1])
-            kpts = Kpoints(
-                comment="User specified k-path",
-                style=Kpoints.supported_modes.Line_mode,
-                num_kpts=n_kpoints,
-                kpts=high_sym_points,
-                labels=labels,
-                coord_type="Reciprocal"
-            )
+        try:
+            kpts = line_kpoints(struct, kpath, n_kpoints)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         
         # 设置INCAR
         incar = {}
@@ -353,7 +333,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         return llm_friendly_result
 
     @mcp.tool(name="vasp_nscf_uniform")
-    async def vasp_nscf_uniform_tool(restart_id: str, soc: Optional[bool] = None, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+    async def vasp_nscf_uniform_tool(restart_id: str, soc: Optional[bool] = None, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, kpoint_density: Optional[float] = None, kpoint_style: str = "Gamma", potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
         """
         Submit a VASP non-self-consistent field (NSCF) job on a uniform k-point mesh (e.g., for DOS). INCAR parameters should be consistent with the preceding SCF job where possible.
         
@@ -361,7 +341,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             restart_id: ID of the preceding SCF calculation (required) to obtain converged charge density and wavefunction.
             soc: Whether to include spin–orbit coupling. Defaults to None, which reuses the SOC setting of the restart SCF calculation.
             incar_tags: Additional INCAR parameters to merge with defaults. Use None unless explicitly specified by the user.
-            kpoint_num: K-point mesh as a tuple (nx, ny, nz). If not provided, an automatic density of 100 is used (denser than the SCF default of 40).
+            kpoint_num: K-point mesh as a tuple (nx, ny, nz). If not provided, the mesh is generated from kpoint_density.
+            kpoint_density: Automatic k-point density used when kpoint_num is not given: about kpoint_density/a points along a lattice vector of length a (in Angstrom). Defaults to 100 (denser than the SCF default of 40).
+            kpoint_style: K-point mesh type, "Gamma" (Gamma-centred, default) or "Monkhorst-Pack". Prefer Gamma for hexagonal cells and for meshes with even subdivisions. Use the default unless explicitly specified by the user.
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_pv", "Se": "Se_pv"}. Use None unless explicitly specified by the user.
         Returns:
             A dict containing the submission result with keys:
@@ -386,12 +368,10 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         wavecar_path = os.path.join(scf_record['calculate_path'], "WAVECAR")
         
         # 设置k点
-
-        if kpoint_num is None:
-            factor = 100 * np.power(struct.lattice.a * struct.lattice.b * struct.lattice.c / struct.lattice.volume , 1/3)
-            kpoint_float = (factor/struct.lattice.a, factor/struct.lattice.b, factor/struct.lattice.c)
-            kpoint_num = (max(math.ceil(kpoint_float[0]), 1), max(math.ceil(kpoint_float[1]), 1), max(math.ceil(kpoint_float[2]), 1))
-        kpts = Kpoints.gamma_automatic(kpts = kpoint_num)
+        try:
+            kpts, kpoint_num, kpoint_style = uniform_kpoints(struct, kpoint_num, 100 if kpoint_density is None else kpoint_density, kpoint_style)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         
         # 设置INCAR
         incar = {}
@@ -421,6 +401,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         result['incar_tags'] = incar_tags
         result['restart_id'] = restart_id
         result['kpoint_num'] = kpoint_num
+        result['kpoint_style'] = kpoint_style
         write_record(calculation_id, result)
         
         llm_friendly_result = {
