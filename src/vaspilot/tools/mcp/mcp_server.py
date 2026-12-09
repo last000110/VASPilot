@@ -165,7 +165,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             incar.update(incar_tags)
         
         # 执行计算
-        result = vasp_relaxation(
+        # 写输入文件并调用 sbatch，放到线程里执行，避免阻塞事件循环
+        result = await asyncio.to_thread(
+            vasp_relaxation,
             calculation_id=calculation_id,
             work_dir=settings['work_dir'],
             struct=struct,
@@ -247,7 +249,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             incar.update(incar_tags)
         
         # 执行计算
-        result = vasp_scf(
+        # 写输入文件并调用 sbatch，放到线程里执行，避免阻塞事件循环
+        result = await asyncio.to_thread(
+            vasp_scf,
             calculation_id=calculation_id,
             work_dir=settings['work_dir'],
             struct=struct,
@@ -333,7 +337,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             incar.update(incar_tags)
         
         # 执行计算
-        result = vasp_nscf(
+        # 写输入文件并调用 sbatch，放到线程里执行，避免阻塞事件循环
+        result = await asyncio.to_thread(
+            vasp_nscf,
             calculation_id=calculation_id,
             work_dir=settings['work_dir'],
             struct=struct,
@@ -415,7 +421,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             incar.update(incar_tags)
         
         # 执行计算
-        result = vasp_nscf(
+        # 写输入文件并调用 sbatch，放到线程里执行，避免阻塞事件循环
+        result = await asyncio.to_thread(
+            vasp_nscf,
             calculation_id=calculation_id,
             work_dir=settings['work_dir'],
             struct=struct,
@@ -733,7 +741,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         
         Args:
             calc_type: Filter by calculation type ("relaxation", "scf", "nscf")
-            status: Filter by status ("pending", "running", "completed", "failed", "error")
+            status: Filter by status ("submitted", "pending", "running", "completed", "failed", "error")
             limit: Maximum number of records to return, default 50
         
         Returns:
@@ -869,13 +877,14 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             try:
                 data = read_record(calc_id)
                 if data is not None:
-                    if data.get("status") == "running":
+                    # 排队中、刚提交和运行中的任务都可以取消
+                    if data.get("status") in ("submitted", "pending", "running"):
                         result = cancel_slurm_job(data.get("slurm_id"))
                         data["status"] = "cancelled"
                         write_record(calc_id, data)
                         result_dict[calc_id] = result
                     else:
-                        result_dict[calc_id] = {"success": True, "message": f"SLURM job {data.get('slurm_id')} is not running"}
+                        result_dict[calc_id] = {"success": True, "message": f"SLURM job {data.get('slurm_id')} is not queued or running (status: {data.get('status')})"}
             except Exception as e:
                 result_dict[calc_id] = {"success": False, "error": str(e)}
             

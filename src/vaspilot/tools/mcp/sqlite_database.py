@@ -137,13 +137,19 @@ class VaspCalculationDB:
         all_fields = {**simple_fields, **blob_fields}
         
         with sqlite3.connect(self.db_path) as conn:
-            # 使用INSERT OR REPLACE以支持更新
+            # 使用 UPSERT 更新已有记录：INSERT OR REPLACE 会删除旧行，导致 created_at 被重置
             placeholders = ', '.join(['?' for _ in all_fields])
             columns = ', '.join(all_fields.keys())
-            
+            updates = ', '.join(
+                f"{column} = excluded.{column}"
+                for column in all_fields
+                if column != 'calculation_id'
+            )
+
             conn.execute(f"""
-                INSERT OR REPLACE INTO calculations ({columns})
+                INSERT INTO calculations ({columns})
                 VALUES ({placeholders})
+                ON CONFLICT(calculation_id) DO UPDATE SET {updates}
             """, list(all_fields.values()))
             
             # 更新时间戳

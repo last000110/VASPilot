@@ -55,7 +55,6 @@ def _submit_slurm_job(calc_type: str, calculate_path: str,
             }
         
         # 提交SLURM任务
-        time.sleep(3)
         result = subprocess.run(['sbatch', slurm_script_path], 
                               capture_output=True, text=True, cwd=calculate_path)
         
@@ -296,13 +295,14 @@ def check_status(calc_dict: dict[str, dict[str, Any]]) -> Dict[str, Any]:
             if not slurm_id:
                 raise ValueError("record has no slurm_id (submission may have failed)")
 
-            # 检查SLURM任务状态
-            result = subprocess.run(['squeue', '-j', slurm_id, '--noheader'], 
+            # 检查SLURM任务状态（%T 输出 PENDING、RUNNING 等状态名）
+            result = subprocess.run(['squeue', '-j', slurm_id, '--noheader', '-o', '%T'],
                                   capture_output=True, text=True)
             
             if result.returncode == 0 and result.stdout.strip():
-                # 任务仍在运行
-                job_status = "running"
+                # 任务仍在队列中：区分排队和运行
+                squeue_state = result.stdout.strip().split('\n')[0].strip().upper()
+                job_status = "pending" if squeue_state == "PENDING" else "running"
                 job_result = {}
             else:
                 # 任务已完成，检查是否成功
@@ -340,6 +340,10 @@ def check_status(calc_dict: dict[str, dict[str, Any]]) -> Dict[str, Any]:
                     elif state == "TIMEOUT":
                         job_status = "timeout"
                         job_result = {"error": f"SLURM job timed out"}
+                    elif state.startswith("CANCELLED"):
+                        # sacct 显示为 "CANCELLED by <uid>"，统一成 wait_calc_tool 认得的 "cancelled"
+                        job_status = "cancelled"
+                        job_result = {"error": f"SLURM job was cancelled ({state})"}
                     else:
                         job_status = state.lower()
                         job_result = {"error": f"SLURM job exited with state: {state}"}
