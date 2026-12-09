@@ -6,9 +6,20 @@ from crewai.tools import BaseTool
 from pydantic import BaseModel, Field
 from fastmcp.client import Client
 
+# 仍在排队或运行的状态；其他任何状态（completed、not_converged、failed、timeout、cancelled、
+# out_of_memory、node_fail、error、unknown 等）都视为已结束，避免遇到未列出的状态时无限等待
+IN_PROGRESS_STATUSES = {"submitted", "pending", "running"}
+POLL_INTERVAL_SECONDS = 30
+
+
 class WaitCalcInput(BaseModel):
     """归档工具的输入模式"""
     calculation_ids: List[str] = Field(..., description="要检查的计算ID列表")
+    max_wait_hours: float = Field(
+        72.0,
+        description="Maximum time to wait, in hours. Calculations still queued or running after "
+                    "this are returned with their current status; call the tool again to keep waiting.",
+    )
 
 class WaitCalcTool(BaseTool):
     mcp_url: str = "http://localhost:8933/mcp"
@@ -32,12 +43,14 @@ class WaitCalcTool(BaseTool):
             return tool_result.data
 
     def _run(self,
-             calculation_ids: List[str]) -> Dict[str, Any]:
+             calculation_ids: List[str],
+             max_wait_hours: float = 72.0) -> Dict[str, Any]:
         """
         检查计算任务状态并返回结果
         
         Args:
             calculation_ids: 要检查的计算ID列表
+            max_wait_hours: 最长等待时间（小时），超时后返回仍未结束任务的当前状态
         
         Returns:
             包含每个计算任务状态和结果的字典，格式为：
@@ -59,6 +72,7 @@ class WaitCalcTool(BaseTool):
         # 维护已完成和最终结果的字典
         completed_results = {}
         pending_calc_ids = calculation_ids.copy()
+        deadline = time.monotonic() + max_wait_hours * 3600
         
         while pending_calc_ids:
             try:
@@ -74,7 +88,7 @@ class WaitCalcTool(BaseTool):
                 for calc_id in pending_calc_ids.copy():
                     if calc_id in status_result:
                         status = status_result[calc_id].get("status", "unknown")
-                        if status in ["completed", "failed", "cancelled", "unknown", "timeout"]:
+                        if status not in IN_PROGRESS_STATUSES:
                             # 任务已完成，保存结果并从待检查列表中移除
                             completed_results[calc_id] = status_result[calc_id]
                             newly_completed.append(calc_id)
@@ -86,7 +100,7 @@ class WaitCalcTool(BaseTool):
                 # 统计当前状态
                 running_count = len(pending_calc_ids)
                 completed_count = len([r for r in completed_results.values() if r.get("status") == "completed"])
-                failed_count = len([r for r in completed_results.values() if r.get("status") in ["failed", "unknown"]])
+                failed_count = len(completed_results) - completed_count
                 
                 if newly_completed:
                     print(f"新完成的任务: {newly_completed}")
@@ -98,9 +112,16 @@ class WaitCalcTool(BaseTool):
                     print("所有计算任务已完成")
                     return completed_results
                 
-                # 等待30秒后继续检查
-                print(f"还有 {len(pending_calc_ids)} 个任务未完成，等待30秒后继续检查...")
-                time.sleep(30)
+                # 超过最长等待时间：返回已结束的结果和仍在进行中的任务的当前状态
+                if time.monotonic() + POLL_INTERVAL_SECONDS > deadline:
+                    print(f"已等待超过 {max_wait_hours} 小时，停止等待，仍未结束: {pending_calc_ids}")
+                    for calc_id in pending_calc_ids:
+                        completed_results[calc_id] = status_result.get(calc_id, {"status": "unknown"})
+                    return completed_results
+
+                # 等待后继续检查
+                print(f"还有 {len(pending_calc_ids)} 个任务未完成，等待{POLL_INTERVAL_SECONDS}秒后继续检查...")
+                time.sleep(POLL_INTERVAL_SECONDS)
                 
             except Exception as e:
                 print(f"监控过程中发生错误: {str(e)}")

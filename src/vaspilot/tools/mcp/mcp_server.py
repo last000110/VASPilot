@@ -56,6 +56,9 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         record = read_record(restart_id)
         if record is None:
             return None, f"Restart record {restart_id} not found"
+        if record.get('status') == "not_converged":
+            return None, (f"Restart calculation {restart_id} did not converge and cannot be used as restart_id. "
+                          f"{record.get('error') or ''}").strip()
         if record.get('structure') is not None:
             return record, None
         if not record.get('slurm_id') or not record.get('calculate_path'):
@@ -469,10 +472,13 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
                     "slurm_id": "12345",
                     "calc_type": "relaxation",
                     "calculate_path": "/path/to/calculation",
-                    "status": "running/completed/failed/error",
+                    "status": "pending/running/completed/not_converged/failed/timeout/cancelled/error",
                     ... other result fields
                 }
             }
+            "not_converged" means VASP finished but the electronic (or, for relaxations, ionic)
+            loop hit NELM (or NSW); "error" explains what to do. Such a calculation cannot be
+            used as restart_id. "failed" also covers jobs whose results could not be read.
         """
         # 从记录中获取计算信息
         calc_dict = {}
@@ -741,7 +747,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         
         Args:
             calc_type: Filter by calculation type ("relaxation", "scf", "nscf")
-            status: Filter by status ("submitted", "pending", "running", "completed", "failed", "error")
+            status: Filter by status ("submitted", "pending", "running", "completed", "not_converged", "failed", "timeout", "cancelled", "error")
             limit: Maximum number of records to return, default 50
         
         Returns:
@@ -847,10 +853,13 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
                     "slurm_id": "12345",
                     "calc_type": "relaxation",
                     "calculate_path": "/path/to/calculation",
-                    "status": "running/completed/failed/error",
+                    "status": "pending/running/completed/not_converged/failed/timeout/cancelled/error",
                     ... other result fields
                 }
             }
+            "not_converged" means VASP finished but the electronic (or, for relaxations, ionic)
+            loop hit NELM (or NSW); "error" explains what to do. Such a calculation cannot be
+            used as restart_id. "failed" also covers jobs whose results could not be read.
         """
         llm_friendly_results = {}
         for calc_id in calc_ids:

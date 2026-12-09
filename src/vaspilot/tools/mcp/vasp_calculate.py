@@ -312,9 +312,9 @@ def check_status(calc_dict: dict[str, dict[str, Any]]) -> Dict[str, Any]:
                 if sacct_result.returncode == 0:
                     state = sacct_result.stdout.strip().split('\n')[0].strip()
                     if 'COMPLETED' in state:
-                        job_status = "completed"
-                        # 读取计算结果
+                        # 读取计算结果；状态可能是 completed、not_converged 或 failed（结果读不出来）
                         job_result = _read_calculation_result(calc_type, calculate_path)
+                        job_status = job_result.pop("status", "completed")
                     elif 'FAILED' in state:
                         err_str = """ -----------------------------------------------------------------------------
 |                                                                             |
@@ -364,45 +364,66 @@ def check_status(calc_dict: dict[str, dict[str, Any]]) -> Dict[str, Any]:
     return calc_dict
 
 
+def _convergence_status(vasprun: Vasprun, check_ionic: bool, hint: str) -> Dict[str, Any]:
+    """检查电子步（以及离子步）是否收敛，返回 status 和 error 字段"""
+    problems = []
+    if not vasprun.converged_electronic:
+        problems.append(f"electronic SCF did not converge within NELM={vasprun.parameters.get('NELM')} "
+                        f"steps in the final ionic step")
+    if check_ionic and not vasprun.converged_ionic:
+        problems.append(f"ionic relaxation did not reach EDIFFG={vasprun.parameters.get('EDIFFG')} "
+                        f"within NSW={vasprun.parameters.get('NSW')} steps")
+    if not problems:
+        return {"status": "completed", "error": None}
+    return {"status": "not_converged", "error": "Not converged: " + "; ".join(problems) + ". " + hint}
+
+
 def _read_calculation_result(calc_type: str, calculate_path: str) -> Dict[str, Any]:
     """
     根据计算类型读取计算结果
+
+    返回的 status 为 completed、not_converged（读取成功但未收敛）或 failed（结果读不出来）。
     """
     try:
         if calc_type == "relaxation":
             # 读取结构优化结果
             vasprun = Vasprun(os.path.join(calculate_path, "vasprun.xml"))
             contcar = Poscar.from_file(os.path.join(calculate_path, "CONTCAR"))
-            
+
             return {
                 "structure": contcar.structure,
                 "total_energy": vasprun.final_energy,
                 "max_force": np.max(np.linalg.norm(vasprun.ionic_steps[-1]['forces'], axis=1)),
                 "stress": vasprun.ionic_steps[-1]['stress'],
                 "ionic_steps": len(vasprun.ionic_steps),
-                "status": "completed"
+                **_convergence_status(vasprun, True, (
+                    f"To continue relaxing, submit vasp_relaxation with structure_path="
+                    f"{os.path.join(calculate_path, 'CONTCAR')}.")),
             }
-            
+
         elif calc_type == "scf":
             # 读取自洽场计算结果
             vasprun = Vasprun(os.path.join(calculate_path, "vasprun.xml"))
-            
+            bs = vasprun.get_band_structure()
+
             return {
                 "structure": vasprun.final_structure,
                 "total_energy": vasprun.final_energy,
                 "efermi": vasprun.efermi,
-                "band_gap": vasprun.get_band_structure().get_band_gap(),
+                "band_gap": bs.get_band_gap(),
                 "dos": vasprun.complete_dos,
                 "eigen_values": vasprun.eigenvalues,
-                "is_metal": vasprun.get_band_structure().is_metal(),
-                "status": "completed"
+                "is_metal": bs.is_metal(),
+                **_convergence_status(vasprun, False, (
+                    "Its charge density is unreliable; rerun the SCF (e.g. larger NELM, "
+                    "different ALGO or mixing) before using it.")),
             }
-            
+
         elif calc_type == "nscf":
             # 读取能带计算结果
             vasprun = Vasprun(os.path.join(calculate_path, "vasprun.xml"))
             bs = vasprun.get_band_structure()
-            
+
             return {
                 "structure": vasprun.final_structure,
                 "band_structure": bs,
@@ -413,18 +434,20 @@ def _read_calculation_result(calc_type: str, calculate_path: str) -> Dict[str, A
                 "band_gap": bs.get_band_gap(),
                 "cbm": bs.get_cbm(),
                 "vbm": bs.get_vbm(),
-                "success": True
+                **_convergence_status(vasprun, False, (
+                    "The eigenvalues may be inaccurate; rerun with a larger NELM.")),
             }
         else:
             return {
-                "success": False,
+                "status": "failed",
                 "error": f"Unknown calculation type: {calc_type}"
             }
-            
+
     except Exception as e:
+        # Slurm 显示 COMPLETED，但结果读不出来（例如 VASP 中途崩溃、vasprun.xml 不完整）
         return {
-            "success": False,
-            "error": str(e)
+            "status": "failed",
+            "error": f"Slurm job completed but its results could not be read: {e}"
         }
 
 def cancel_slurm_job(slurm_id: str) -> Dict[str, Any]:
