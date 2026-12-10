@@ -91,8 +91,34 @@ def _submit_slurm_job(calc_type: str, calculate_path: str,
         }
 
 
+def resolve_calc_dir(work_dir: str, calculation_id: str, subdir: str,
+                     output_dir: Optional[str] = None) -> str:
+    """
+    返回计算目录（结尾带 /）：默认 work_dir/<calculation_id>/<subdir>/，
+    指定 output_dir 时为 output_dir/<subdir>/。
+
+    output_dir 必须是绝对路径；目标目录已存在且非空时报错，避免覆盖已有计算。
+    参数不合法时抛出 ValueError。
+    """
+    if output_dir is None:
+        base = os.path.abspath(os.path.join(work_dir, calculation_id))
+    else:
+        output_dir = os.path.expanduser(str(output_dir).strip())
+        if not output_dir or not os.path.isabs(output_dir):
+            raise ValueError(f"output_dir must be an absolute path, got {output_dir!r}")
+        base = os.path.normpath(output_dir)
+        if os.path.exists(base) and not os.path.isdir(base):
+            raise ValueError(f"output_dir {base} exists and is not a directory")
+    calc_dir = os.path.join(base, subdir)
+    if output_dir is not None and os.path.isdir(calc_dir) and os.listdir(calc_dir):
+        raise ValueError(f"{calc_dir} already exists and is not empty; choose another output_dir "
+                         f"so an earlier calculation is not overwritten")
+    return calc_dir + "/"
+
+
 def vasp_relaxation(calculation_id: str, work_dir: str, struct: Structure, 
-                   kpoints: Kpoints, incar_dict: dict, attachment_path: Optional[str] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+                   kpoints: Kpoints, incar_dict: dict, attachment_path: Optional[str] = None, potcar_map: Optional[Dict] = None,
+                   output_dir: Optional[str] = None) -> Dict[str, Any]:
     """
     提交VASP结构优化计算任务
     
@@ -103,12 +129,11 @@ def vasp_relaxation(calculation_id: str, work_dir: str, struct: Structure,
         kpoints: K点设置
         incar_dict: 额外的INCAR参数，会与默认设置合并。除非用户指定，不要擅自修改。
         attachment_path: 附件路径，包含SLURM脚本等文件
+        output_dir: 可选，计算输出的上层目录（绝对路径）；为 None 时使用 work_dir/<calculation_id>
         
     返回:
         Dict包含slurm_id、calc_type、calculate_path、success、error、status等信息
     """
-    Name = calculation_id
-    calc_dir = os.path.abspath(f'{work_dir}/{Name}')
     if potcar_map is None:
         potcar_map = {}
     # 创建VASP输入文件
@@ -138,7 +163,7 @@ def vasp_relaxation(calculation_id: str, work_dir: str, struct: Structure,
     )
     
     # 准备结构优化目录
-    rlx_dir = os.path.join(calc_dir, "rlx/")
+    rlx_dir = resolve_calc_dir(work_dir, calculation_id, "rlx", output_dir)
     os.makedirs(rlx_dir, exist_ok=True)
     vasp_input.write_input(rlx_dir)
     
@@ -148,7 +173,8 @@ def vasp_relaxation(calculation_id: str, work_dir: str, struct: Structure,
 
 def vasp_scf(calculation_id: str, work_dir: str, struct: Structure, 
             kpoints: Kpoints, incar_dict: dict, chgcar_path: Optional[str] = None, 
-            wavecar_path: Optional[str] = None, attachment_path: Optional[str] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+            wavecar_path: Optional[str] = None, attachment_path: Optional[str] = None, potcar_map: Optional[Dict] = None,
+            output_dir: Optional[str] = None) -> Dict[str, Any]:
     """
     提交VASP自洽场计算任务
     
@@ -161,12 +187,11 @@ def vasp_scf(calculation_id: str, work_dir: str, struct: Structure,
         chgcar_path: CHGCAR文件路径
         wavecar_path: WAVECAR文件路径
         attachment_path: 附件路径，包含SLURM脚本等文件
+        output_dir: 可选，计算输出的上层目录（绝对路径）；为 None 时使用 work_dir/<calculation_id>
         
     返回:
         Dict包含slurm_id、calc_type、calculate_path、success、error、status等信息
     """
-    Name = calculation_id
-    calc_dir = os.path.abspath(f'{work_dir}/{Name}')
     if potcar_map is None:
         potcar_map = {}
     # 创建VASP输入文件
@@ -196,7 +221,7 @@ def vasp_scf(calculation_id: str, work_dir: str, struct: Structure,
     )
 
     # 准备自洽场计算目录
-    scf_dir = os.path.join(calc_dir, "scf/")
+    scf_dir = resolve_calc_dir(work_dir, calculation_id, "scf", output_dir)
     os.makedirs(scf_dir, exist_ok=True)
     vasp_input.write_input(scf_dir)
     
@@ -214,7 +239,7 @@ def vasp_nscf(calculation_id: str, work_dir: str, struct: Structure,
              kpoints: Kpoints, incar_dict: dict, chgcar_path: str, 
              wavecar_path: Optional[str] = None, attachment_path: Optional[str] = None, 
              potcar_map: Optional[Dict] = None, calc_type: str = "nscf",
-             subdir: str = "band") -> Dict[str, Any]:
+             subdir: str = "band", output_dir: Optional[str] = None) -> Dict[str, Any]:
     """
     提交VASP非自洽场计算任务（能带计算）；calc_type="hse_bands"、subdir="hse_band" 时用于混成泛函能带
     
@@ -227,13 +252,12 @@ def vasp_nscf(calculation_id: str, work_dir: str, struct: Structure,
         chgcar_path: CHGCAR文件路径
         wavecar_path: WAVECAR文件路径
         attachment_path: 附件路径，包含SLURM脚本等文件
+        output_dir: 可选，计算输出的上层目录（绝对路径）；为 None 时使用 work_dir/<calculation_id>
         potcar_map: POTCAR映射字典
         
     返回:
         Dict包含slurm_id、calc_type、calculate_path、success、error、status等信息
     """
-    Name = calculation_id
-    calc_dir = os.path.abspath(f'{work_dir}/{Name}')
     if potcar_map is None:
         potcar_map = {}
     # 创建VASP输入文件
@@ -263,7 +287,7 @@ def vasp_nscf(calculation_id: str, work_dir: str, struct: Structure,
     )
     
     # 准备能带计算目录
-    band_dir = os.path.join(calc_dir, f"{subdir}/")
+    band_dir = resolve_calc_dir(work_dir, calculation_id, subdir, output_dir)
     os.makedirs(band_dir, exist_ok=True)
     vasp_input.write_input(band_dir)
     

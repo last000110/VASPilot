@@ -15,7 +15,7 @@ import yaml
 import math
 import numpy as np
 import pickle
-from .vasp_calculate import vasp_relaxation, vasp_scf, vasp_nscf, check_status, cancel_slurm_job
+from .vasp_calculate import vasp_relaxation, vasp_scf, vasp_nscf, check_status, cancel_slurm_job, resolve_calc_dir
 from .struct_tools import search_materials_project, analyze_crystal_structure, create_crystal_structure, make_supercell, rotate_structure, symmetrize_structure, scale_structure
 from pydantic import BaseModel, Field
 from .sqlite_database import VaspCalculationDB
@@ -160,7 +160,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             return obj.item()
         return obj
     @mcp.tool(name="vasp_relaxation")
-    async def vasp_relaxation_tool(structure_path: str, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, kpoint_density: Optional[float] = None, kpoint_style: str = "Gamma", potcar_map: Optional[Dict] = None, spin_polarized: bool = False, magmom: Optional[Union[Dict[str, float], List[float]]] = None) -> Dict[str, Any]:
+    async def vasp_relaxation_tool(structure_path: str, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, kpoint_density: Optional[float] = None, kpoint_style: str = "Gamma", potcar_map: Optional[Dict] = None, spin_polarized: bool = False, magmom: Optional[Union[Dict[str, float], List[float]]] = None, output_dir: Optional[str] = None) -> Dict[str, Any]:
         """
         Submit a VASP structural relaxation job.
         
@@ -173,6 +173,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_d", "Se": "Se"}. Use None unless explicitly specified by the user.
             spin_polarized: Whether to run a spin-polarized (magnetic) calculation: ISPIN=2, or non-collinear moments along z when soc=True. Defaults to False. Set True for magnetic materials (e.g., compounds of Fe, Co, Ni, Mn, Cr, or open 4f shells).
             magmom: Initial magnetic moments in Bohr magnetons, only used with spin_polarized=True: either {element: moment}, e.g., {"Fe": 4.0}, or one value per atom in structure order (use opposite signs for antiferromagnetic order). Defaults to Materials Project values (5 for Fe, Mn, Ni, Cr, V, ...; 0.6 for other elements).
+            output_dir: Absolute path of a directory for this calculation's files; they are written to output_dir/rlx/. Defaults to the server's work directory (work_dir/<calculation_id>/rlx/). Use None unless the user asks for a specific location. Refused if output_dir/rlx/ already exists and is not empty.
         Returns:
             A dict containing the submission result with keys:
             - calculation_id: Unique calculation identifier
@@ -185,6 +186,10 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         
         # 生成随机UUID
         calculation_id = str(uuid.uuid4())
+        try:
+            resolve_calc_dir(settings['work_dir'], calculation_id, "rlx", output_dir)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         try:
             struct = Structure.from_file(structure_path)
         except Exception as e:
@@ -206,6 +211,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             vasp_relaxation,
             calculation_id=calculation_id,
             work_dir=settings['work_dir'],
+            output_dir=output_dir,
             struct=struct,
             kpoints=kpts,
             incar_dict=incar,
@@ -235,7 +241,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         return llm_friendly_result
 
     @mcp.tool(name="vasp_scf")
-    async def vasp_scf_tool(restart_id: Optional[str] = None, structure_path: Optional[str] = None, soc: bool=False, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, kpoint_density: Optional[float] = None, kpoint_style: str = "Gamma", potcar_map: Optional[Dict] = None, spin_polarized: Optional[bool] = None, magmom: Optional[Union[Dict[str, float], List[float]]] = None) -> Dict[str, Any]:
+    async def vasp_scf_tool(restart_id: Optional[str] = None, structure_path: Optional[str] = None, soc: bool=False, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, kpoint_density: Optional[float] = None, kpoint_style: str = "Gamma", potcar_map: Optional[Dict] = None, spin_polarized: Optional[bool] = None, magmom: Optional[Union[Dict[str, float], List[float]]] = None, output_dir: Optional[str] = None) -> Dict[str, Any]:
         """
         Submit a VASP self-consistent field (SCF) job.
         
@@ -250,6 +256,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_pv", "Se": "Se_pv"}. Use None unless explicitly specified by the user.
             spin_polarized: Whether to run a spin-polarized (magnetic) calculation: ISPIN=2, or non-collinear moments along z when soc=True. Defaults to None: the setting of the restart calculation, or False without restart_id. Set True for magnetic materials (e.g., compounds of Fe, Co, Ni, Mn, Cr, or open 4f shells).
             magmom: Initial magnetic moments in Bohr magnetons, only used with spin_polarized=True: either {element: moment}, e.g., {"Fe": 4.0}, or one value per atom in structure order (use opposite signs for antiferromagnetic order). Defaults to the moments of the restart calculation, otherwise Materials Project values (5 for Fe, Mn, Ni, Cr, V, ...; 0.6 for other elements).
+            output_dir: Absolute path of a directory for this calculation's files; they are written to output_dir/scf/. Defaults to the server's work directory (work_dir/<calculation_id>/scf/). Use None unless the user asks for a specific location. Refused if output_dir/scf/ already exists and is not empty.
         Returns:
             A dict containing the submission result with keys:
             - calculation_id: Unique calculation identifier
@@ -263,6 +270,10 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         
         # 生成随机UUID
         calculation_id = str(uuid.uuid4())
+        try:
+            resolve_calc_dir(settings['work_dir'], calculation_id, "scf", output_dir)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         restart_record = None
         if restart_id is not None:
             restart_record, err = await load_restart_record(restart_id)
@@ -312,6 +323,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             vasp_scf,
             calculation_id=calculation_id,
             work_dir=settings['work_dir'],
+            output_dir=output_dir,
             struct=struct,
             kpoints=kpts,
             incar_dict=incar,
@@ -346,7 +358,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         return llm_friendly_result
 
     @mcp.tool(name="vasp_nscf_kpath")
-    async def vasp_nscf_kpath_tool(restart_id: str, soc: Optional[bool] = None, incar_tags: Optional[Dict] = None, kpath: Optional[str] = None, n_kpoints: Optional[int] = None, potcar_map: Optional[Dict] = None, spin_polarized: Optional[bool] = None) -> Dict[str, Any]:
+    async def vasp_nscf_kpath_tool(restart_id: str, soc: Optional[bool] = None, incar_tags: Optional[Dict] = None, kpath: Optional[str] = None, n_kpoints: Optional[int] = None, potcar_map: Optional[Dict] = None, spin_polarized: Optional[bool] = None, output_dir: Optional[str] = None) -> Dict[str, Any]:
         """
         Submit a VASP non-self-consistent field (NSCF) job for band structure. INCAR parameters should be consistent with the preceding SCF job where possible.
         
@@ -362,6 +374,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             n_kpoints: Number of points per segment along the k-path. Defaults to 16.
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_pv", "Se": "Se_pv"}. Use None unless explicitly specified by the user.
             spin_polarized: Whether the calculation is spin-polarized. Defaults to None, which reuses the spin setting (and initial moments) of the restart SCF calculation. Leave as None unless explicitly specified by the user.
+            output_dir: Absolute path of a directory for this calculation's files; they are written to output_dir/band/. Defaults to the server's work directory (work_dir/<calculation_id>/band/). Use None unless the user asks for a specific location. Refused if output_dir/band/ already exists and is not empty.
         Returns:
             A dict containing the submission result with keys:
             - calculation_id: Unique calculation identifier
@@ -373,6 +386,10 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         """
         # 生成随机UUID
         calculation_id = str(uuid.uuid4())
+        try:
+            resolve_calc_dir(settings['work_dir'], calculation_id, "band", output_dir)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         
         # 获取结构和前序计算文件
         scf_record, err = await load_restart_record(restart_id)
@@ -425,6 +442,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             vasp_nscf,
             calculation_id=calculation_id,
             work_dir=settings['work_dir'],
+            output_dir=output_dir,
             struct=struct,
             kpoints=kpts,
             incar_dict=incar,
@@ -459,7 +477,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         return llm_friendly_result
 
     @mcp.tool(name="vasp_nscf_uniform")
-    async def vasp_nscf_uniform_tool(restart_id: str, soc: Optional[bool] = None, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, kpoint_density: Optional[float] = None, kpoint_style: str = "Gamma", potcar_map: Optional[Dict] = None, spin_polarized: Optional[bool] = None) -> Dict[str, Any]:
+    async def vasp_nscf_uniform_tool(restart_id: str, soc: Optional[bool] = None, incar_tags: Optional[Dict] = None, kpoint_num: Optional[tuple[int, int, int]] = None, kpoint_density: Optional[float] = None, kpoint_style: str = "Gamma", potcar_map: Optional[Dict] = None, spin_polarized: Optional[bool] = None, output_dir: Optional[str] = None) -> Dict[str, Any]:
         """
         Submit a VASP non-self-consistent field (NSCF) job on a uniform k-point mesh (e.g., for DOS). INCAR parameters should be consistent with the preceding SCF job where possible.
         
@@ -472,6 +490,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             kpoint_style: K-point mesh type, "Gamma" (Gamma-centred, default) or "Monkhorst-Pack". Prefer Gamma for hexagonal cells and for meshes with even subdivisions. Use the default unless explicitly specified by the user.
             potcar_map: POTCAR mapping as {element: potcar}, e.g., {"Bi": "Bi_pv", "Se": "Se_pv"}. Use None unless explicitly specified by the user.
             spin_polarized: Whether the calculation is spin-polarized. Defaults to None, which reuses the spin setting (and initial moments) of the restart SCF calculation. Leave as None unless explicitly specified by the user.
+            output_dir: Absolute path of a directory for this calculation's files; they are written to output_dir/dos/. Defaults to the server's work directory (work_dir/<calculation_id>/dos/). Use None unless the user asks for a specific location. Refused if output_dir/dos/ already exists and is not empty.
         Returns:
             A dict containing the submission result with keys:
             - calculation_id: Unique calculation identifier
@@ -483,6 +502,10 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         """
         # 生成随机UUID
         calculation_id = str(uuid.uuid4())
+        try:
+            resolve_calc_dir(settings['work_dir'], calculation_id, "dos", output_dir)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         
         # 获取结构和前序计算文件
         scf_record, err = await load_restart_record(restart_id)
@@ -534,6 +557,8 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             vasp_nscf,
             calculation_id=calculation_id,
             work_dir=settings['work_dir'],
+            output_dir=output_dir,
+            subdir="dos",
             struct=struct,
             kpoints=kpts,
             incar_dict=incar,
@@ -571,7 +596,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
     HSE_DEFAULT_INCAR = {"LHFCALC": True, "HFSCREEN": 0.2, "ALGO": "Damped", "TIME": 0.4}
 
     @mcp.tool(name="vasp_hse_bands")
-    async def vasp_hse_bands_tool(restart_id: str, incar_tags: Optional[Dict] = None, kpath: Optional[str] = None, n_kpoints: Optional[int] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+    async def vasp_hse_bands_tool(restart_id: str, incar_tags: Optional[Dict] = None, kpath: Optional[str] = None, n_kpoints: Optional[int] = None, potcar_map: Optional[Dict] = None, output_dir: Optional[str] = None) -> Dict[str, Any]:
         """
         Submit a hybrid-functional (HSE06 by default) band structure job.
         Hybrid functionals cannot use the ICHARG=11 NSCF of vasp_nscf_kpath. This tool instead runs one self-consistent
@@ -593,6 +618,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
                 Use None unless explicitly specified by the user.
             n_kpoints: Number of points per segment along the k-path, including both ends. Defaults to 10 (fewer than vasp_nscf_kpath, to limit cost).
             potcar_map: POTCAR mapping as {element: potcar}; should match the restart SCF. Use None unless explicitly specified by the user.
+            output_dir: Absolute path of a directory for this calculation's files; they are written to output_dir/hse_band/. Defaults to the server's work directory (work_dir/<calculation_id>/hse_band/). Use None unless the user asks for a specific location. Refused if output_dir/hse_band/ already exists and is not empty.
         Returns:
             A dict containing the submission result with keys:
             - calculation_id: Unique calculation identifier
@@ -604,6 +630,10 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             - warning: Present when the restart SCF has no WAVECAR to start from
         """
         calculation_id = str(uuid.uuid4())
+        try:
+            resolve_calc_dir(settings['work_dir'], calculation_id, "hse_band", output_dir)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
 
         scf_record, err = await load_restart_record(restart_id)
         if err is not None:
@@ -648,6 +678,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             vasp_nscf,
             calculation_id=calculation_id,
             work_dir=settings['work_dir'],
+            output_dir=output_dir,
             struct=struct,
             kpoints=kpts,
             incar_dict=incar,
