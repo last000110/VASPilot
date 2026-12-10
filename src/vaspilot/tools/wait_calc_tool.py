@@ -9,7 +9,8 @@ from fastmcp.client import Client
 # 仍在排队或运行的状态；其他任何状态（completed、not_converged、failed、timeout、cancelled、
 # out_of_memory、node_fail、error、unknown 等）都视为已结束，避免遇到未列出的状态时无限等待
 IN_PROGRESS_STATUSES = {"submitted", "pending", "running"}
-POLL_INTERVAL_SECONDS = 30
+# 每 10 分钟查询一次 Slurm，避免频繁调用 squeue/sacct
+POLL_INTERVAL_SECONDS = 600
 
 
 class WaitCalcInput(BaseModel):
