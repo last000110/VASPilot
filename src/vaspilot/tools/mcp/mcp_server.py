@@ -19,7 +19,7 @@ from .vasp_calculate import vasp_relaxation, vasp_scf, vasp_nscf, check_status, 
 from .struct_tools import search_materials_project, analyze_crystal_structure, create_crystal_structure, make_supercell, rotate_structure, symmetrize_structure, scale_structure
 from pydantic import BaseModel, Field
 from .sqlite_database import VaspCalculationDB
-from .kpoints_utils import uniform_kpoints, line_kpoints
+from .kpoints_utils import uniform_kpoints, line_kpoints, hse_band_kpoints
 from .spin_utils import resolve_moments, spin_incar, record_soc, record_spin, effective_spin
 def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
     
@@ -123,6 +123,15 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             if data.get("total_magnetization") is not None:
                 llm_friendly_result["total_magnetization"] = data.get("total_magnetization")
         elif data.get("calc_type") == "scf":
+            llm_friendly_result.update({
+                "total_energy": data.get("total_energy"),
+                "efermi": data.get("efermi"),
+                "band_gap": data.get("band_gap"),
+                "is_metal": data.get("is_metal")
+            })
+            if data.get("total_magnetization") is not None:
+                llm_friendly_result["total_magnetization"] = data.get("total_magnetization")
+        elif data.get("calc_type") == "hse_bands":
             llm_friendly_result.update({
                 "total_energy": data.get("total_energy"),
                 "efermi": data.get("efermi"),
@@ -558,6 +567,125 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
             llm_friendly_result['warning'] = warning
         return llm_friendly_result
 
+    # 混成泛函默认参数（HSE06）；配置文件 VASP_default_INCAR.hse 可覆盖
+    HSE_DEFAULT_INCAR = {"LHFCALC": True, "HFSCREEN": 0.2, "ALGO": "Damped", "TIME": 0.4}
+
+    @mcp.tool(name="vasp_hse_bands")
+    async def vasp_hse_bands_tool(restart_id: str, incar_tags: Optional[Dict] = None, kpath: Optional[str] = None, n_kpoints: Optional[int] = None, potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+        """
+        Submit a hybrid-functional (HSE06 by default) band structure job.
+        Hybrid functionals cannot use the ICHARG=11 NSCF of vasp_nscf_kpath. This tool instead runs one self-consistent
+        hybrid calculation whose k-points are the irreducible k-points of the restart SCF (with their weights) plus
+        zero-weight k-points along the band path; the band structure is read from the zero-weight k-points.
+        Recommended workflow: vasp_relaxation -> vasp_scf (PBE, with the k-mesh wanted for the hybrid run) ->
+        vasp_hse_bands(restart_id=<that SCF>). The SCF's WAVECAR is the starting point, and its SOC, spin and
+        magnetic-moment settings are reused, so run that SCF with the settings you want here.
+        Hybrid calculations are expensive: the cost grows quickly with the number of atoms and with the total number
+        of k-points (mesh + path). For large cells, use fewer n_kpoints or add NKRED through incar_tags.
+
+        Args:
+            restart_id: ID of a completed SCF calculation (required), normally PBE. Its k-mesh, structure, WAVECAR and SOC/spin settings are reused.
+            incar_tags: Additional INCAR parameters, merged over the SCF defaults and the hybrid defaults (LHFCALC=True, HFSCREEN=0.2, ALGO=Damped, TIME=0.4), e.g. {"AEXX": 0.25, "NKRED": 2}. Use None unless explicitly specified by the user.
+            kpath: K-point path. Options:
+                - None: Use the auto-generated high-symmetry path from pymatgen.
+                - str: User-specified path of high-symmetry labels (ASE convention, "G" is Gamma), e.g., "GMKG".
+                  Labels may carry digits, e.g., "GXY1Z". Break the path with "," or "|", e.g., "GXWKGLUWLK,UX".
+                Use None unless explicitly specified by the user.
+            n_kpoints: Number of points per segment along the k-path, including both ends. Defaults to 10 (fewer than vasp_nscf_kpath, to limit cost).
+            potcar_map: POTCAR mapping as {element: potcar}; should match the restart SCF. Use None unless explicitly specified by the user.
+        Returns:
+            A dict containing the submission result with keys:
+            - calculation_id: Unique calculation identifier
+            - slurm_id: SLURM job ID
+            - success: Whether submission succeeded
+            - error: Error message, if any
+            - status: Job status ("pending"/"failed")
+            - n_kpoints_total: Total number of k-points in the job (SCF mesh + path)
+            - warning: Present when the restart SCF has no WAVECAR to start from
+        """
+        calculation_id = str(uuid.uuid4())
+
+        scf_record, err = await load_restart_record(restart_id)
+        if err is not None:
+            return {"success": False, "error": err}
+        if scf_record.get('calc_type') != "scf":
+            return {"success": False, "error": (
+                f"restart_id must be an SCF calculation (vasp_scf), got calc_type={scf_record.get('calc_type')!r}")}
+        ibzkpt_path = os.path.join(scf_record['calculate_path'], "IBZKPT")
+        if not os.path.exists(ibzkpt_path):
+            return {"success": False, "error": f"IBZKPT not found in {scf_record['calculate_path']}; cannot reuse the SCF k-mesh"}
+        struct: Structure = scf_record['structure']
+        soc = record_soc(scf_record)
+        spin = record_spin(scf_record)
+
+        n_kpoints = 10 if n_kpoints is None else n_kpoints
+        try:
+            ibzkpt = Kpoints.from_file(ibzkpt_path)
+            kpts = hse_band_kpoints(ibzkpt, line_kpoints(struct, kpath, n_kpoints))
+            moments = resolve_moments(struct, spin, None, scf_record)
+        except (ValueError, OSError) as e:
+            return {"success": False, "error": str(e)}
+
+        # 设置INCAR：SCF 默认值 + 自旋设置 + 混成泛函参数 + 用户参数
+        incar = {}
+        incar.update(settings['VASP_default_INCAR']['scf_soc' if soc else 'scf_nsoc'])
+        incar.update(spin_incar(moments, soc))
+        incar.update(HSE_DEFAULT_INCAR)
+        incar.update(settings['VASP_default_INCAR'].get('hse') or {})
+        if incar_tags is not None:
+            incar.update(incar_tags)
+        if int(incar.get('ICHARG', 0) or 0) >= 10:
+            return {"success": False, "error": "ICHARG >= 10 (non-self-consistent) cannot be used with hybrid functionals"}
+
+        chgcar_path = os.path.join(scf_record['calculate_path'], "CHGCAR")
+        wavecar_path = os.path.join(scf_record['calculate_path'], "WAVECAR")
+        warning = None
+        if not (os.path.exists(wavecar_path) and os.path.getsize(wavecar_path) > 0):
+            warning = ("The restart SCF has no WAVECAR (LWAVE=False?); the hybrid run starts from random "
+                       "wavefunctions and will take more electronic steps.")
+
+        result = await asyncio.to_thread(
+            vasp_nscf,
+            calculation_id=calculation_id,
+            work_dir=settings['work_dir'],
+            struct=struct,
+            kpoints=kpts,
+            incar_dict=incar,
+            chgcar_path=chgcar_path,
+            wavecar_path=wavecar_path,
+            attachment_path=attachment_path,
+            potcar_map=potcar_map,
+            calc_type="hse_bands",
+            subdir="hse_band",
+        )
+
+        # 保存记录
+        result['calculation_id'] = calculation_id
+        result['soc'] = soc
+        result['spin_polarized'] = effective_spin(incar, moments)
+        result['magmom'] = moments
+        result['incar_tags'] = incar_tags
+        result['incar'] = incar
+        result['restart_id'] = restart_id
+        result['kpath'] = kpath
+        result['n_kpoints'] = n_kpoints
+        result['kpoint_num'] = scf_record.get('kpoint_num')
+        result['kpoint_style'] = scf_record.get('kpoint_style')
+        write_record(calculation_id, result)
+
+        llm_friendly_result = {
+            'calculation_id': calculation_id,
+            'slurm_id': result['slurm_id'],
+            'success': result['success'],
+            'error': result['error'],
+            'status': result['status'],
+            'calculate_path': result['calculate_path'],
+            'n_kpoints_total': kpts.num_kpts,
+        }
+        if warning is not None:
+            llm_friendly_result['warning'] = warning
+        return llm_friendly_result
+
     @mcp.tool(name="check_calculation_status")
     async def check_calculation_status_tool(calculation_ids: List[str]) -> Dict[str, Any]:
         """
@@ -882,7 +1010,7 @@ def main(config_path: str = None, port: int = 8933, host: str = "0.0.0.0"):
         List calculation records.
         
         Args:
-            calc_type: Filter by calculation type ("relaxation", "scf", "nscf")
+            calc_type: Filter by calculation type ("relaxation", "scf", "nscf", "hse_bands")
             status: Filter by status ("submitted", "pending", "running", "completed", "not_converged", "failed", "timeout", "cancelled", "error")
             limit: Maximum number of records to return, default 50
         

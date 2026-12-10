@@ -123,3 +123,40 @@ def line_kpoints(
         labels=labels,
         coord_type="Reciprocal",
     )
+
+
+def hse_band_kpoints(ibzkpt: Kpoints, path: Kpoints) -> Kpoints:
+    """混成泛函能带用的 KPOINTS：SCF 的不可约 k 点（原权重）+ 权重为 0 的能带路径点。
+
+    path 是 line_kpoints() 生成的 line-mode KPOINTS：每两个点是一段的起点和终点，
+    每段取 path.num_kpts 个点（含两端），相邻段在接点处重复，pymatgen 据此拆分能带分支。
+    """
+    if path.style != Kpoints.supported_modes.Line_mode:
+        raise ValueError("path must be a line-mode KPOINTS")
+    if ibzkpt.kpts_weights is None:
+        raise ValueError("IBZKPT has no k-point weights")
+    n = int(path.num_kpts)
+    path_points, path_labels = [], []
+    for i in range(0, len(path.kpts), 2):
+        start, end = np.array(path.kpts[i], dtype=float), np.array(path.kpts[i + 1], dtype=float)
+        for j in range(n):
+            path_points.append(start + (end - start) * j / (n - 1))
+            if j == 0:
+                path_labels.append(path.labels[i])
+            elif j == n - 1:
+                path_labels.append(path.labels[i + 1])
+            else:
+                path_labels.append("")
+    kpts = [np.array(k, dtype=float) for k in ibzkpt.kpts] + path_points
+    weights = [float(w) for w in ibzkpt.kpts_weights] + [0.0] * len(path_points)
+    # 无标签的点用空字符串：pymatgen 会把 None 原样写成 "None"
+    labels = [""] * len(ibzkpt.kpts) + path_labels
+    return Kpoints(
+        comment="SCF k-points (IBZKPT) + zero-weight band path",
+        style=Kpoints.supported_modes.Reciprocal,
+        num_kpts=len(kpts),
+        kpts=kpts,
+        kpts_weights=weights,
+        labels=labels,
+        coord_type="Reciprocal",
+    )

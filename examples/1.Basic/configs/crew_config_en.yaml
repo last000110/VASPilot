@@ -67,6 +67,7 @@ agents:
       - vasp_relaxation
       - vasp_scf
       - vasp_nscf_kpath
+      - vasp_hse_bands
       - vasp_nscf_uniform
       - python_plot
 

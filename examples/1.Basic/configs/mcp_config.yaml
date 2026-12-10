@@ -85,3 +85,9 @@ VASP_default_INCAR:
     LORBIT: 11
     NELM: 120
     MAGMOM: "5000*0"
+  # Hybrid-functional (HSE06) tags for vasp_hse_bands, merged over scf_nsoc / scf_soc.
+  hse:
+    LHFCALC: True
+    HFSCREEN: 0.2
+    ALGO: 'Damped'
+    TIME: 0.4

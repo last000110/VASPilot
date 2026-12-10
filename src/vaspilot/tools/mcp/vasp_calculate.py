@@ -213,9 +213,10 @@ def vasp_scf(calculation_id: str, work_dir: str, struct: Structure,
 def vasp_nscf(calculation_id: str, work_dir: str, struct: Structure, 
              kpoints: Kpoints, incar_dict: dict, chgcar_path: str, 
              wavecar_path: Optional[str] = None, attachment_path: Optional[str] = None, 
-             potcar_map: Optional[Dict] = None) -> Dict[str, Any]:
+             potcar_map: Optional[Dict] = None, calc_type: str = "nscf",
+             subdir: str = "band") -> Dict[str, Any]:
     """
-    提交VASP非自洽场计算任务（能带计算）
+    提交VASP非自洽场计算任务（能带计算）；calc_type="hse_bands"、subdir="hse_band" 时用于混成泛函能带
     
     参数:
         calculation_id: 计算ID
@@ -262,7 +263,7 @@ def vasp_nscf(calculation_id: str, work_dir: str, struct: Structure,
     )
     
     # 准备能带计算目录
-    band_dir = os.path.join(calc_dir, "band/")
+    band_dir = os.path.join(calc_dir, f"{subdir}/")
     os.makedirs(band_dir, exist_ok=True)
     vasp_input.write_input(band_dir)
     
@@ -273,7 +274,7 @@ def vasp_nscf(calculation_id: str, work_dir: str, struct: Structure,
         shutil.copy2(wavecar_path, os.path.join(band_dir, "WAVECAR"))
     
     # 提交SLURM任务
-    return _submit_slurm_job("nscf", band_dir, attachment_path)
+    return _submit_slurm_job(calc_type, band_dir, attachment_path)
 
 
 def check_status(calc_dict: dict[str, dict[str, Any]]) -> Dict[str, Any]:
@@ -456,6 +457,28 @@ def _read_calculation_result(calc_type: str, calculate_path: str) -> Dict[str, A
                 "vbm": bs.get_vbm(),
                 **_convergence_status(vasprun, False, (
                     "The eigenvalues may be inaccurate; rerun with a larger NELM.")),
+            }
+        elif calc_type == "hse_bands":
+            # 混成泛函能带：只取权重为 0 的路径 k 点组成能带（pymatgen 的 hybrid 模式）
+            vasprun = Vasprun(os.path.join(calculate_path, "vasprun.xml"))
+            bs = vasprun.get_band_structure(
+                kpoints_filename=os.path.join(calculate_path, "KPOINTS"), line_mode=True)
+
+            return {
+                "structure": vasprun.final_structure,
+                "band_structure": bs,
+                "total_energy": vasprun.final_energy,
+                "efermi": vasprun.efermi,
+                "dos": vasprun.complete_dos,
+                "eigenvalues": vasprun.eigenvalues,
+                "is_metal": bs.is_metal(),
+                "band_gap": bs.get_band_gap(),
+                "cbm": bs.get_cbm(),
+                "vbm": bs.get_vbm(),
+                "total_magnetization": _total_magnetization(calculate_path),
+                **_convergence_status(vasprun, False, (
+                    "The hybrid-functional SCF did not converge; rerun with a larger NELM "
+                    "or a different ALGO.")),
             }
         else:
             return {
